@@ -33,7 +33,10 @@ android {
     }
 
     tasks.register('copyServer', Copy) {
-        def buildType = gradle.startParameter.taskNames.any { it.endsWith('Release') } ? 'Release' : 'Debug'
+        // Mixed invocations (e.g. assembleDebug + lintRelease) must package the
+        // debug server; only an all-release invocation uses the release server.
+        def requested = gradle.startParameter.taskNames
+        def buildType = requested && requested.every { it.endsWith('Release') } ? 'Release' : 'Debug'
         dependsOn 'deleteServer'
         dependsOn("assemble${buildType}")
 

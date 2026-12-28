@@ -13,6 +13,7 @@ import android.view.SurfaceView;
 import android.widget.Toast;
 
 import org.client.scrcpy.utils.AdbHelper;
+import org.client.scrcpy.utils.ThreadUtils;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -152,10 +153,10 @@ public class ScrcpyHost implements Scrcpy.ServiceCallbacks {
                     true) == SendCommands.CmdStatus.SUCCESS) {
                 start_screen_copy_magic();
             } else {
-                Toast.makeText(context, "Network OR ADB connection failed", Toast.LENGTH_SHORT).show();
+                ThreadUtils.post(() -> Toast.makeText(context, "Network OR ADB connection failed", Toast.LENGTH_SHORT).show());
             }
         } else {
-            Toast.makeText(context, "Server Address Empty", Toast.LENGTH_SHORT).show();
+            ThreadUtils.post(() -> Toast.makeText(context, "Server Address Empty", Toast.LENGTH_SHORT).show());
         }
     }
 

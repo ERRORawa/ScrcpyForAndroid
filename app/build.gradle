@@ -95,6 +95,8 @@ androidComponents {
 dependencies {
     testImplementation 'junit:junit:4.13.2'
 
+    implementation 'com.google.zxing:core:3.5.3'
+
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
 }
@@ -209,14 +211,21 @@ def buildLibadbTask = tasks.register('buildLibadb') {
             println "libadb: > ${args.join(' ')}"
             def processBuilder = new ProcessBuilder(args)
             processBuilder.directory(libadbDir)
-            processBuilder.inheritIO()
+            // The Gradle daemon may redirect inherited stdout/stderr to /dev/null.
+            processBuilder.redirectErrorStream(true)
             processBuilder.environment().putAll(env)
-            if (processBuilder.start().waitFor() != 0) {
+            def process = processBuilder.start()
+            process.inputStream.eachLine('UTF-8') { line -> logger.lifecycle(line) }
+            if (process.waitFor() != 0) {
                 throw new GradleException("Command failed: ${args.join(' ')}")
             }
         }
 
-        if (!new File(libadbDir, 'src/adb').isDirectory()) {
+        // A failed parallel download can leave src/adb present while other repos or
+        // the post-download patches are missing. get_source.py skips existing repos.
+        def repositories = new groovy.json.JsonSlurper().parse(new File(libadbDir, 'repository.json'))
+        if (repositories.any { !new File(libadbDir, it.path).isDirectory() }
+                || !new File(libadbDir, 'src/adb/fastdeploy/deployagent/deployagent.inc').isFile()) {
             def jobs = Runtime.runtime.availableProcessors().toString()
             run([python, 'get_source.py', '--tags', 'platform-tools-34.0.0', '--jobs', jobs])
         }

@@ -114,6 +114,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
 
     private UsbManager usbManager;
     private UsbAdb usbAdb;
+    private AdbTerminalDialog adbTerminal;
 
     private final BroadcastReceiver usbPermissionReceiver = new BroadcastReceiver() {
         @Override
@@ -137,6 +138,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
     private ResolutionHelper.LimitSource resolutionLimitSource = null;
 
     private volatile boolean statusMonitorActive = false;
+    private boolean disconnectDialogShown = false;
     private volatile int statusCheckGeneration = 0;
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
@@ -361,12 +363,16 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
             adbTerminalButton.setOnClickListener(v -> {
                 EditText hostEdit = findViewById(R.id.editText_server_host);
                 String currentHost = hostEdit == null ? "" : hostEdit.getText().toString().trim();
-                AdbTerminalDialog dialog = new AdbTerminalDialog(this, currentHost, ipWithPort -> {
+                if (adbTerminal != null && adbTerminal.isShowing()) return;
+                adbTerminal = new AdbTerminalDialog(this, currentHost, ipWithPort -> {
                     if (hostEdit != null && !TextUtils.isEmpty(ipWithPort)) {
                         hostEdit.setText(ipWithPort);
                     }
                 });
-                dialog.show();
+                adbTerminal.setOnDismissListener(dialog -> {
+                    if (adbTerminal == dialog) adbTerminal = null;
+                });
+                adbTerminal.show();
             });
         }
         Button adbShellButton = findViewById(R.id.button_adb_shell);
@@ -1082,10 +1088,15 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
 
     @Override
     public void errorDisconnect() {
+        if (disconnectDialogShown || isFinishing()) {
+            return;
+        }
+        disconnectDialogShown = true;
         // 必须退出
         // 退出重连
         Dialog.displayDialog(this, getString(R.string.disconnect),
                 getString(R.string.disconnect_ask), () -> {
+                    disconnectDialogShown = false;
                     if (serviceBound) {
                         showMainView();
                         first_time = true;
@@ -1097,6 +1108,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
 
     @Override
     protected void onDestroy() {
+        if (adbTerminal != null) adbTerminal.dismiss();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backInvokedCallback);
             backInvokedCallback = null;

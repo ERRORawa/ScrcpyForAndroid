@@ -14,6 +14,10 @@
   <string name="hint_video_encoder">Ej.: c2.android.avc.encoder (vacío = predeterminado)</string>
   <string name="label_x">x</string>
   <string name="action_start">Iniciar</string>
+  <string name="action_start_usb">Conectar por USB</string>
+  <string name="history_delete">Eliminar</string>
+  <string name="usb_no_adb_interface">Se detectó un dispositivo USB, pero ADB no está disponible. Activa la depuración USB en el dispositivo de destino y selecciona un modo USB que la permita.</string>
+  <string name="usb_connect_failed">Error de conexión USB:</string>
   <string name="usb_no_device">No se encontró ningún dispositivo USB. Conecta el dispositivo mediante un cable USB.</string>
   <string name="usb_permission_denied">Permiso USB denegado</string>
   <string name="action_adb_shell">Terminal ADB</string>
@@ -23,6 +27,26 @@
   <string name="dialog_adb_terminal_hint">ej.: pair 192.168.1.5:37000 123456</string>
   <string name="dialog_adb_terminal_run">Ejecutar</string>
   <string name="dialog_adb_terminal_apply_ip">Usar como destino</string>
+  <string name="action_show_qr_pair">Mostrar QR de emparejamiento inalámbrico</string>
+  <string name="qr_pairing_title">Emparejamiento inalámbrico</string>
+  <string name="qr_pairing_image_description">Código QR de emparejamiento ADB inalámbrico</string>
+  <string name="qr_pairing_starting">Preparando el código QR de emparejamiento…</string>
+  <string name="qr_pairing_waiting">Escanea este código desde Depuración inalámbrica de Android</string>
+  <string name="qr_pairing_hint">Mantén ambos dispositivos en la misma red Wi-Fi</string>
+  <string name="qr_pairing_success">Emparejamiento correcto. Buscando el dispositivo inalámbrico…</string>
+  <string name="qr_pairing_device_found">Conectado a %1$s</string>
+  <string name="qr_pairing_enabling_tcpip">Conectado. Activando el puerto 5555…</string>
+  <string name="qr_pairing_tcpip_connected">Conectado y seleccionado %1$s</string>
+  <string name="qr_pairing_5555_fallback">El puerto 5555 no está disponible; se usa %1$s</string>
+  <string name="qr_pairing_failed">El emparejamiento inalámbrico falló</string>
+  <string name="qr_pairing_timeout">Se agotó el tiempo de emparejamiento. Abre un nuevo código QR y vuelve a escanearlo.</string>
+  <string name="qr_pairing_not_connected">Emparejado, pero sin conexión a %1$s. En Depuración inalámbrica del otro dispositivo, busca Dirección IP y puerto e introduce el número que sigue a los dos puntos.</string>
+  <string name="qr_pairing_port">Puerto de conexión</string>
+  <string name="qr_pairing_connect">Conectar</string>
+  <string name="qr_pairing_connecting">Conectando al dispositivo emparejado…</string>
+  <string name="qr_pairing_invalid_port">Introduce un puerto entre 1 y 65535</string>
+  <string name="qr_pairing_qr_failed">No se pudo generar el código QR</string>
+  <string name="close">Cerrar</string>
   <string name="adb_shell_title">Terminal ADB</string>
   <string name="adb_shell_hint">Comando ADB (ej.: devices / shell ls)</string>
   <string name="adb_shell_run">Ejecutar</string>

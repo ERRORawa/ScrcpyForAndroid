@@ -14,6 +14,9 @@
     <string name="hint_video_encoder">例如 c2.android.avc.encoder (空=默认)</string>
     <string name="label_x">x</string>
     <string name="action_start">启动连接</string>
+    <string name="action_start_usb">通过 USB 连接</string>
+    <string name="usb_no_adb_interface">已检测到 USB 设备，但无法使用 ADB。请在目标设备上开启 USB 调试，并选择允许调试的 USB 模式。</string>
+    <string name="usb_connect_failed">USB 连接失败：</string>
     <string name="usb_no_device">未检测到 USB 设备，请用数据线连接设备。</string>
     <string name="usb_permission_denied">USB 权限被拒绝</string>
     <string name="action_adb_shell">ADB 命令行</string>
@@ -23,6 +26,26 @@
     <string name="dialog_adb_terminal_hint">例如: pair 192.168.1.5:37000 123456</string>
     <string name="dialog_adb_terminal_run">运行</string>
     <string name="dialog_adb_terminal_apply_ip">设为目标地址</string>
+    <string name="action_show_qr_pair">显示无线调试配对二维码</string>
+    <string name="qr_pairing_title">无线调试配对</string>
+    <string name="qr_pairing_image_description">ADB 无线配对二维码</string>
+    <string name="qr_pairing_starting">正在生成配对二维码…</string>
+    <string name="qr_pairing_waiting">请在 Android“无线调试”中扫描此二维码</string>
+    <string name="qr_pairing_hint">请让两台设备连接到同一个 Wi-Fi 网络</string>
+    <string name="qr_pairing_success">配对成功，正在查找无线设备…</string>
+    <string name="qr_pairing_device_found">已连接到 %1$s</string>
+    <string name="qr_pairing_enabling_tcpip">已连接，正在开启 5555 端口…</string>
+    <string name="qr_pairing_tcpip_connected">已连接并选中 %1$s</string>
+    <string name="qr_pairing_5555_fallback">5555 端口未就绪，已使用 %1$s</string>
+    <string name="qr_pairing_failed">无线调试配对失败</string>
+    <string name="qr_pairing_timeout">配对超时，请重新打开二维码并扫码。</string>
+    <string name="qr_pairing_not_connected">已配对，尚未连接到 %1$s。请在被控设备的“无线调试”主页查看“IP 地址和端口”，在下方输入冒号后的端口号。</string>
+    <string name="qr_pairing_port">连接端口</string>
+    <string name="qr_pairing_connect">连接</string>
+    <string name="qr_pairing_connecting">正在连接已配对的设备…</string>
+    <string name="qr_pairing_invalid_port">请输入 1 到 65535 之间的端口号</string>
+    <string name="qr_pairing_qr_failed">无法生成配对二维码</string>
+    <string name="close">关闭</string>
     <string name="adb_shell_title">ADB 命令行</string>
     <string name="adb_shell_hint">输入 adb 命令，例如 devices / shell ls</string>
     <string name="adb_shell_run">执行</string>

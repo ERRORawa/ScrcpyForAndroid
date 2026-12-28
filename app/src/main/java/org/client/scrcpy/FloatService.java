@@ -8,6 +8,7 @@ import android.os.IBinder;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.View;
 import android.view.WindowManager;
 
@@ -41,12 +42,7 @@ public class FloatService extends Service {
         Log.d(TAG, "onStartCommand: " + w + "," + h + "|" + b + " ->" + ip);
         displayWindow.setRemote(w, h);
 
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                startCopy(ip, w, h, b);
-            }
-        }).start();
+        startCopy(ip, w, h, b);
 
         return super.onStartCommand(intent, flags, startId);
     }
@@ -71,15 +67,18 @@ public class FloatService extends Service {
     }
 
     private void startCopy(String ip, int width, int height, int bitrate) {
-        scrcpyHost = new ScrcpyHost();
-        scrcpyHost.setConnectCallBack(new ScrcpyHost.ConnectCallBack() {
+        ScrcpyHost host = new ScrcpyHost();
+        scrcpyHost = host;
+        host.setConnectCallBack(new ScrcpyHost.ConnectCallBack() {
             @Override
             public void onConnect(float w, float h) {
                 displayWindow.setRemote((int) w, (int) h);
                 displayWindow.hideHintTip();
             }
         });
-        scrcpyHost.connect(getApplicationContext(), ip, width, height, bitrate, displayWindow.getDisplaySurface());
+        Surface surface = displayWindow.getDisplaySurface();
+        new Thread(() -> host.connect(getApplicationContext(), ip, width, height, bitrate, surface),
+                "scrcpy-float-connect").start();
     }
 
     @Override

@@ -118,7 +118,7 @@ public class ExecUtil {
         return "";
     }
 
-    public static String adbCommend(String[] cmd, Map<String, String> env, File workDir) {
+    static String adbCommend(String[] cmd, Map<String, String> env, File workDir, String inputLine) {
         Process process = null;
         DataOutputStream os = null;
         try {
@@ -129,17 +129,25 @@ public class ExecUtil {
             }
             process = processBuilder.start();
             os = new DataOutputStream(process.getOutputStream());
+            if (inputLine != null) {
+                os.writeBytes(inputLine);
+                os.writeByte('\n');
+            }
             os.flush();
             os.close();
             os = null;
             StringBuilder successMsg = new StringBuilder();
             StringBuilder errorMsg = new StringBuilder();
-            Thread outThread = drainAsync(process.getInputStream(), successMsg, false);
-            Thread errThread = drainAsync(process.getErrorStream(), errorMsg, true);
+            boolean quiet = inputLine != null || (cmd.length > 1 && ("mdns".equals(cmd[1])
+                    || "devices".equals(cmd[1]) || "connect".equals(cmd[1])));
+            Thread outThread = drainAsync(process.getInputStream(), successMsg, false, quiet);
+            Thread errThread = drainAsync(process.getErrorStream(), errorMsg, true, quiet);
             process.waitFor();
             outThread.join(2000);
             errThread.join(2000);
             return successMsg.toString();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception e) {
             Log.i("TaskPrint", e.toString());
         } finally {
@@ -157,7 +165,7 @@ public class ExecUtil {
         return "";
     }
 
-    private static Thread drainAsync(InputStream stream, StringBuilder sink, boolean logAll) {
+    private static Thread drainAsync(InputStream stream, StringBuilder sink, boolean logAll, boolean quiet) {
         Thread thread = new Thread(() -> {
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream))) {
                 String line;
@@ -170,7 +178,7 @@ public class ExecUtil {
                         first = false;
                         sink.append(line);
                     }
-                    if (logAll || isServerLogLine(line)) {
+                    if (!quiet && (logAll || isServerLogLine(line))) {
                         Log.i("Scrcpy", line);
                     }
                 }
@@ -239,7 +247,6 @@ public class ExecUtil {
                     if (listener != null) {
                         listener.onLine(line, isError);
                     }
-                    Log.i("ScrcpyAdb", (isError ? "[ERR] " : "[OUT] ") + line);
                 }
             } catch (IOException ignored) {
             }

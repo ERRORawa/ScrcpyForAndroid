@@ -27,6 +27,26 @@
     <string name="dialog_adb_terminal_hint">e.g. pair 192.168.1.5:37000 123456</string>
     <string name="dialog_adb_terminal_run">Run</string>
     <string name="dialog_adb_terminal_apply_ip">Use as Target</string>
+    <string name="action_show_qr_pair">Show wireless debugging pairing QR code</string>
+    <string name="qr_pairing_title">Wireless debugging pairing</string>
+    <string name="qr_pairing_image_description">ADB wireless pairing QR code</string>
+    <string name="qr_pairing_starting">Preparing the pairing QR code…</string>
+    <string name="qr_pairing_waiting">Scan this QR code from Android Wireless debugging</string>
+    <string name="qr_pairing_hint">Keep both devices on the same Wi-Fi network</string>
+    <string name="qr_pairing_success">Pairing succeeded. Finding the wireless device…</string>
+    <string name="qr_pairing_device_found">Connected to %1$s</string>
+    <string name="qr_pairing_enabling_tcpip">Connected. Enabling port 5555…</string>
+    <string name="qr_pairing_tcpip_connected">Connected and selected %1$s</string>
+    <string name="qr_pairing_5555_fallback">Port 5555 was not ready; using %1$s</string>
+    <string name="qr_pairing_failed">Wireless debugging pairing failed</string>
+    <string name="qr_pairing_timeout">Pairing timed out. Open a new QR code and scan it again.</string>
+    <string name="qr_pairing_not_connected">Paired, but not connected to %1$s. On the other device, open Wireless debugging and enter the port after the colon under IP address &amp; port.</string>
+    <string name="qr_pairing_port">Connection port</string>
+    <string name="qr_pairing_connect">Connect</string>
+    <string name="qr_pairing_connecting">Connecting to the paired device…</string>
+    <string name="qr_pairing_invalid_port">Enter a port from 1 to 65535</string>
+    <string name="qr_pairing_qr_failed">Could not generate the pairing QR code</string>
+    <string name="close">Close</string>
     <string name="adb_shell_title">ADB Shell</string>
     <string name="adb_shell_hint">adb command, e.g. devices / shell ls</string>
     <string name="adb_shell_run">Run</string>
@@ -48,7 +68,7 @@
     <string name="appswitch_button">=</string>
     <string name="home_button">o</string>
     <string name="back_button">\u003C</string>
-    <string name="power_button">\u23FB</string>
+    <string name="power_button" translatable="false">\u23FB</string>
     <string name="switch0">Viewing mode (no control)</string>
     <string name="switch1">Bottom control button (back button)</string>
     <string name="switch_audio">Enable audio forwarding</string>

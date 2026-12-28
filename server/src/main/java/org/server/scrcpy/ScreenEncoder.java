@@ -23,7 +23,9 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ScreenEncoder implements Device.RotationListener {
@@ -128,79 +130,33 @@ public class ScreenEncoder implements Device.RotationListener {
         return name;
     }
 
-    private MediaCodec createCodec(int attempt) throws IOException {
-        Exception last = null;
+    private Set<String> encoderCandidates() {
         List<String> hw = listEncoders(false);
         List<String> sw = listEncoders(true);
-        if (attempt == 0 && lastGoodEncoder.isEmpty()) {
+        if (lastGoodEncoder.isEmpty()) {
             Ln.i("HW encoders: " + hw);
             Ln.i("SW encoders: " + sw);
         }
-        List<String> fallbacks = new ArrayList<>();
-        if (attempt == 0) {
-            if (!encoderName.isEmpty()) {
-                fallbacks.add(encoderName);
-            }
-            if (!lastGoodEncoder.isEmpty() && !fallbacks.contains(lastGoodEncoder)) {
-                fallbacks.add(lastGoodEncoder);
-            }
-            for (String name : hw) {
-                if (!fallbacks.contains(name)) {
-                    fallbacks.add(name);
-                }
-            }
-            for (String name : sw) {
-                if (!fallbacks.contains(name)) {
-                    fallbacks.add(name);
-                }
-            }
-        } else {
-            fallbacks.addAll(sw);
-            if ("video/hevc".equals(mimeType)) {
-                fallbacks.add("c2.android.hevc.encoder");
-                fallbacks.add("OMX.google.hevc.encoder");
-            } else {
-                fallbacks.add("c2.android.avc.encoder");
-                fallbacks.add("OMX.google.h264.encoder");
-            }
-        }
-
-        for (String name : fallbacks) {
-            if (name == null || name.isEmpty()) {
-                continue;
-            }
-            try {
-                Ln.i("Trying video encoder: " + name);
-                MediaCodec codec = MediaCodec.createByCodecName(name);
-                String actualName = codec.getName();
-                if (isUnreliableEncoder(actualName) && !actualName.equalsIgnoreCase(encoderName)) {
-                    Ln.w("Skipping unreliable video encoder: " + actualName);
-                    try {
-                        codec.release();
-                    } catch (Exception ignored) {
-                    }
-                    continue;
-                }
-                Ln.i("Video encoder ready: " + actualName);
-                return codec;
-            } catch (Exception e) {
-                Ln.e("Encoder candidate failed: " + name, e);
-                last = e;
-            }
-        }
-        if (last instanceof IOException) {
-            throw (IOException) last;
-        }
-        throw new IOException("No video encoder available for " + mimeType, last);
+        Set<String> names = new LinkedHashSet<>();
+        if (!lastGoodEncoder.isEmpty()) names.add(lastGoodEncoder);
+        if (!encoderName.isEmpty()) names.add(encoderName);
+        names.addAll(hw);
+        names.addAll(sw);
+        boolean hevc = "video/hevc".equals(mimeType);
+        names.add(hevc ? "c2.android.hevc.encoder" : "c2.android.avc.encoder");
+        names.add(hevc ? "OMX.google.hevc.encoder" : "OMX.google.h264.encoder");
+        return names;
     }
 
-    private MediaFormat createFormat(int bitRate, int frameRate, int iFrameInterval) {
-        MediaFormat format = new MediaFormat();
-        format.setString(MediaFormat.KEY_MIME, mimeType);
+    private MediaFormat createFormat(Rect size, boolean basic) {
+        MediaFormat format = MediaFormat.createVideoFormat(mimeType, size.width(), size.height());
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameInterval);
+        if (basic) return format;
+
+        // KEY_LOW_LATENCY is a decoder option. Qualcomm OMX rejects it on encoders.
         format.setInteger("max-bframes", 0);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
@@ -214,9 +170,6 @@ public class ScreenEncoder implements Device.RotationListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             format.setInteger(MediaFormat.KEY_OPERATING_RATE, frameRate);
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
-        }
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000);
         return format;
     }
@@ -227,15 +180,6 @@ public class ScreenEncoder implements Device.RotationListener {
         boolean secure = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || (Build.VERSION.SDK_INT == Build.VERSION_CODES.R && !"S".equals(
                 Build.VERSION.CODENAME));
         return SurfaceControl.createDisplay("scrcpy", secure);
-    }
-
-    private static void configure(MediaCodec codec, MediaFormat format) {
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-    }
-
-    private static void setSize(MediaFormat format, int width, int height) {
-        format.setInteger(MediaFormat.KEY_WIDTH, width);
-        format.setInteger(MediaFormat.KEY_HEIGHT, height);
     }
 
     private static void setDisplaySurface(IBinder display, Surface surface, Rect deviceRect, Rect displayRect) {
@@ -315,43 +259,50 @@ public class ScreenEncoder implements Device.RotationListener {
             startAudioCapture(outputStream);  // start audio capture
         }
 
-        MediaFormat format = createFormat(bitRate, frameRate, iFrameInterval);
         device.setRotationListener(this);
-        boolean alive;
-        int errorCount = 0;
         ScreenCapture capture = new ScreenCapture(device);
         try {
-            do {
-                MediaCodec codec = createCodec(errorCount);
-//                IBinder display = createDisplay();
-//                Rect deviceRect = device.getScreenInfo().getDeviceSize().toRect();
-                Rect videoRect = device.getScreenInfo().getVideoSize().toRect();
-                setSize(format, videoRect.width(), videoRect.height());
-                configure(codec, format);
-                Surface surface = null;
+            while (streamOrientation(device, capture, outputStream)) {
+                // A rotation requires a fresh input surface and updated dimensions.
+            }
+        } finally {
+            capture.release();
+        }
+    }
 
-                // setDisplaySurface(display, surface, deviceRect, videoRect);
-
+    private boolean streamOrientation(Device device, ScreenCapture capture, OutputStream outputStream) throws IOException {
+        Rect size = device.getScreenInfo().getVideoSize().toRect();
+        Exception last = null;
+        for (String name : encoderCandidates()) {
+            // A codec may be creatable but reject optional parameters in configure().
+            // Retry on a new codec with only the basic format before changing encoders.
+            for (int attempt = 0; attempt < 2; attempt++) {
+                MediaCodec codec;
                 try {
+                    codec = MediaCodec.createByCodecName(name);
+                } catch (IOException | IllegalArgumentException | IllegalStateException e) {
+                    Ln.w("Cannot create video encoder " + name + ": " + e);
+                    last = e;
+                    break;
+                }
+                Surface surface = null;
+                boolean started = false;
+                try {
+                    MediaFormat format = createFormat(size, attempt != 0);
+                    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                     surface = codec.createInputSurface();
                     capture.start(surface);
                     codec.start();
-
-                    alive = encode(codec, outputStream);
-                    errorCount = 0;
+                    started = true;
+                    Ln.i("Video encoder started: " + name + (attempt == 0 ? "" : " (basic format)"));
+                    return encode(codec, outputStream);
                 } catch (IllegalStateException | IllegalArgumentException e) {
-                    Ln.e("Encoding error: " + e.getClass().getName(), e);
-                    if (errorCount > 3) {
-                        throw e;
-                    } else {
-                        errorCount++;
-                    }
-                    Ln.i("Retrying...");
-                    alive = true;
+                    Ln.w("Video encoder failed: " + name + " (attempt " + (attempt + 1) + "): " + e);
+                    last = e;
+                    if (started) break;
                 } finally {
-                    Log.d("ScreenCapture", "帧处理 finally 退出了");
                     try {
-                        codec.stop();
+                        if (started) codec.stop();
                     } catch (Exception ignored) {
                     }
                     try {
@@ -362,12 +313,10 @@ public class ScreenEncoder implements Device.RotationListener {
                         surface.release();
                     }
                 }
-            } while (alive);
-        } finally {
-            Log.d("ScreenCapture", "streamScreen 退出了");
-            capture.release();
-            // device.setRotationListener(null);
+            }
         }
+        throw new IOException("No working video encoder for " + mimeType + " at "
+                + size.width() + "x" + size.height(), last);
     }
 
     public static String buildDisplayListMessage() {

@@ -25,6 +25,7 @@ import android.widget.Toast;
 import org.client.scrcpy.utils.AdbHelper;
 import org.client.scrcpy.utils.ExecUtil;
 
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -37,6 +38,7 @@ public class AdbTerminalDialog extends Dialog {
     private final Activity activity;
     private final String defaultTargetIp;
     private final OnIpSelectedListener ipSelectedListener;
+    private AdbPairingDialog pairingDialog;
 
     private TextView consoleOutput;
     private ScrollView consoleScroll;
@@ -86,11 +88,17 @@ public class AdbTerminalDialog extends Dialog {
         layoutApplyIp = findViewById(R.id.layout_apply_ip);
         tvDetectedIp = findViewById(R.id.tv_detected_ip);
         btnApplyIp = findViewById(R.id.btn_apply_ip);
+        Button btnShowQr = findViewById(R.id.btn_show_qr);
 
         ImageView closeBtn = findViewById(R.id.dialog_close_btn);
         if (closeBtn != null) {
             closeBtn.setOnClickListener(v -> dismiss());
         }
+        btnShowQr.setOnClickListener(v -> {
+            if (pairingDialog != null && pairingDialog.isShowing()) return;
+            pairingDialog = new AdbPairingDialog(activity, this::applyPairedTarget);
+            pairingDialog.show();
+        });
 
         btnRun.setOnClickListener(v -> runCurrentCommand());
 
@@ -107,6 +115,15 @@ public class AdbTerminalDialog extends Dialog {
         appendLine("ADB Ready. Type commands (e.g., pair, connect, devices)\n", COLOR_INFO);
         // Automatically run 'devices' on open so user sees current state
         executeCommand("devices");
+    }
+
+    @Override
+    protected void onStop() {
+        if (pairingDialog != null) {
+            pairingDialog.dismiss();
+            pairingDialog = null;
+        }
+        super.onStop();
     }
 
     private void setupChips() {
@@ -204,8 +221,9 @@ public class AdbTerminalDialog extends Dialog {
         if (TextUtils.isEmpty(line)) {
             return;
         }
-        String lower = line.toLowerCase();
-        if (lower.contains("connected to") || lower.contains("paired to") || lower.contains("success")) {
+        String lower = line.toLowerCase(Locale.ROOT);
+        // A successful 'pair' prints the temporary pairing port, not the scrcpy target.
+        if (lower.startsWith("connected to ") || lower.startsWith("already connected to ")) {
             Matcher matcher = IP_PORT_PATTERN.matcher(line);
             if (matcher.find()) {
                 String ip = matcher.group(1);
@@ -214,6 +232,19 @@ public class AdbTerminalDialog extends Dialog {
                 showDetectedIpBar(fullTarget);
             }
         }
+    }
+
+    /**
+     * Applies the paired device directly (normally IP:5555), dismisses both dialogs
+     * and returns to the main screen without an extra confirmation tap.
+     */
+    private void applyPairedTarget(String target, boolean tcpip) {
+        if (ipSelectedListener != null) {
+            ipSelectedListener.onIpSelected(target);
+        }
+        int message = tcpip ? R.string.qr_pairing_tcpip_connected : R.string.qr_pairing_5555_fallback;
+        Toast.makeText(activity, activity.getString(message, target), Toast.LENGTH_SHORT).show();
+        dismiss();
     }
 
     private void showDetectedIpBar(String target) {

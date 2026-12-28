@@ -78,8 +78,7 @@ public class AdbHelper {
     public static boolean checkAdbServer() {
         return executeWithTimeout(() -> {
             // run devices cmd, check server
-            String deviceList = AdbHelper.adbCmd(App.mContext, "devices");
-            Log.i("Scrcpy", "adb devices: " + deviceList);
+            AdbHelper.adbCmd(App.mContext, "devices");
         }, 5, TimeUnit.SECONDS);
     }
 
@@ -130,7 +129,7 @@ public class AdbHelper {
      * <p>
      * 尝试自动生成 adb key文件
      */
-    private static void genKeyFile(Context mContext) {
+    private static synchronized void genKeyFile(Context mContext) {
         File keyDir = new File(mContext.getFilesDir().getAbsolutePath(), ".android");
         File privateKey = new File(keyDir, "adbkey");
         File publicKey = new File(keyDir, "adbkey.pub");
@@ -142,10 +141,14 @@ public class AdbHelper {
             publicKey.delete();
             //
             Log.i("Scrcpy", "adbkey not exists, call gen: " + privateKey.getAbsolutePath());
-            adbCmd(mContext, false, new String[]{
-                    "keygen", privateKey.getAbsolutePath()
-            });
+            runAdb(mContext, null, "keygen", privateKey.getAbsolutePath());
         }
+    }
+
+    static String pair(Context context, String endpoint, String code) {
+        genKeyFile(context);
+        // The interactive form keeps the one-time code out of the process arguments.
+        return runAdb(context, code, "pair", endpoint);
     }
 
 
@@ -157,7 +160,7 @@ public class AdbHelper {
             return false;
         }
         String serial = host + ":" + port;
-        if (listedAsOnline(adbCmd(mContext, "devices"), serial)) {
+        if (AdbPairingProtocol.isOnline(adbCmd(mContext, "devices"), serial)) {
             return true;
         }
         boolean connectFinished = executeWithTimeout(() -> adbCmd(mContext, "connect", serial),
@@ -165,33 +168,16 @@ public class AdbHelper {
         if (!connectFinished) {
             return false;
         }
-        return listedAsOnline(adbCmd(mContext, "devices"), serial);
-    }
-
-    private static boolean listedAsOnline(String devicesOutput, String serial) {
-        if (TextUtils.isEmpty(devicesOutput) || TextUtils.isEmpty(serial)) {
-            return false;
-        }
-        String[] lines = devicesOutput.split("\\r?\\n");
-        for (String line : lines) {
-            String trimmed = line.trim();
-            if (!trimmed.startsWith(serial)) {
-                continue;
-            }
-            String rest = trimmed.substring(serial.length()).trim();
-            if ("device".equals(rest) || rest.startsWith("device ") || rest.startsWith("device\t")) {
-                return true;
-            }
-        }
-        return false;
+        return AdbPairingProtocol.isOnline(adbCmd(mContext, "devices"), serial);
     }
 
     public static String adbCmd(Context mContext, String... cmd) {
-        return adbCmd(mContext, true, cmd);
+        genKeyFile(mContext);
+        return runAdb(mContext, null, cmd);
     }
 
-    private static String adbCmd(Context mContext, boolean checkKeyFile, String... cmd) {
-        if (cmd == null) {
+    private static String runAdb(Context mContext, String inputLine, String... cmd) {
+        if (cmd == null || Thread.currentThread().isInterrupted()) {
             return "";
         }
         String[] cmds = new String[cmd.length + 1];
@@ -208,11 +194,7 @@ public class AdbHelper {
         File keyDir = new File(mContext.getFilesDir().getAbsolutePath(), ".android");
         env.put("ADB_VENDOR_KEYS", keyDir.getAbsolutePath());
 
-        if (checkKeyFile) {
-            genKeyFile(mContext);
-        }
-
-        return ExecUtil.adbCommend(cmds, env, mContext.getFilesDir());
+        return ExecUtil.adbCommend(cmds, env, mContext.getFilesDir(), inputLine);
     }
 
     public static void runCustomAdbCommand(Context mContext, String commandLine, ExecUtil.AdbOutputListener listener) {

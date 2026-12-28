@@ -133,6 +133,9 @@ add_library(libadb STATIC
     ${SRC}/adb/sysdeps/posix/network.cpp
     ${ADB_PROTO_SRC} ${ADB_PROTO_HDRS}
     )
+# ADB 34's adb_mdns.h uses std::function without including <functional>.
+# libc++ in NDK r27 no longer supplies it through the other headers.
+set_property(SOURCE ${SRC}/adb/adb_mdns.cpp APPEND PROPERTY COMPILE_OPTIONS -include functional)
 target_compile_definitions(libadb PRIVATE 
     -D_GNU_SOURCE
     -DADB_HOST=1

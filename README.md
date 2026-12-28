@@ -17,6 +17,19 @@
 
 ## Instructions to use (WiFi)
 
+### Pair with a QR code (Android 11+ on the device to mirror)
+
+1. Connect both devices to the same Wi-Fi network. On the device to mirror, enable **Developer options → Wireless debugging**.
+2. On the controlling device, open **ADB Terminal → Show wireless debugging pairing QR code**.
+3. On the device to mirror, choose **Pair device with QR code** in **Wireless debugging** and scan the code within two minutes.
+4. When the app shows the connected address, close the QR dialog, tap **Use as Target**, then tap **Start**.
+
+After pairing and connecting, the app automatically runs `adb tcpip 5555` on the device to mirror and selects `<IP>:5555` as the target, then returns to the main screen. If port 5555 is not ready, it keeps the wireless-debugging connection instead.
+
+If the app cannot discover the connection service within 15 seconds, check **IP address & port** on the main Wireless debugging page. Confirm the IP matches the one in the dialog, enter only the port after the colon, then tap **Connect**. The temporary pairing port is different. If pairing itself times out, make sure the Wi-Fi network allows multicast DNS and communication between clients.
+
+### Connect by address
+
 - Make sure both devices are on same local network.
 - Enable **ADB-connect/ADB-wireless/ADB over network** on the device to be mirrored. 
 - Open scrcpy-android app and enter ip address of device to be mirrored.

@@ -465,6 +465,7 @@ public class Scrcpy extends Service {
         boolean waitKeyFrame = false;
         boolean pendingConfigure = false;
         long lastKeyframeRequest = 0;
+        int readFailures = 0;
 
 
         while (LetServceRunning.get()) {
@@ -500,6 +501,7 @@ public class Scrcpy extends Service {
 
                 if (dataInputStream.available() > 0) {
                     waitEvent = false;
+                    readFailures = 0;
                     dataInputStream.readFully(packetSize, 0, 4);
                     int size = ByteUtils.bytesToInt(packetSize);
                     if (size > 4 * 1024 * 1024) {  // 如果单个数据包大于 4m ，直接断开连接
@@ -607,6 +609,16 @@ public class Scrcpy extends Service {
             } catch (IOException e) {
                 Log.e("Scrcpy", "IOException: " + e.getMessage());
                 e.printStackTrace();
+                // The server exits when its encoder cannot be configured. Detect the
+                // closed stream instead of waiting for the user's next touch.
+                if (++readFailures >= 20) {
+                    Log.e("Scrcpy", "Video stream closed");
+                    if (serviceCallbacks != null) {
+                        serviceCallbacks.errorDisconnect();
+                    }
+                    LetServceRunning.set(false);
+                    return;
+                }
             } finally {
                 if (waitEvent) {
                     Thread.sleep(5);
