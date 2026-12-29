@@ -17,7 +17,8 @@ public final class Server {
 
         ip = options.getIp();
         final Device device = new Device(options);
-        try (DroidConnection connection = DroidConnection.open(ip)) {
+        try (DroidConnection connection = DroidConnection.open(ip, options.isLanMode(),
+                options.isEnableAudioForward())) {
             ScreenEncoder screenEncoder = new ScreenEncoder(options);
 
             // asynchronous
@@ -25,7 +26,9 @@ public final class Server {
 
             try {
                 // synchronous
-                screenEncoder.streamScreen(options, device, connection.getOutputStream());
+                screenEncoder.streamScreen(options, device,
+                        connection.getVideoOutputStream(), connection.getAudioOutputStream(), connection.isDirect(),
+                        connection.videoSendBufferBytes());
             } catch (IOException e) {
                 e.printStackTrace();
                 // this is expected on close
@@ -44,6 +47,14 @@ public final class Server {
                 } catch (IOException e) {
                     // this is expected on close
                     Ln.d("Event controller stopped");
+                } finally {
+                    try {
+                        screenEncoder.stop();
+                    } finally {
+                        // Closing the connection wakes a blocked media write
+                        // when control ends first (including a static screen).
+                        connection.close();
+                    }
                 }
             }
         }).start();

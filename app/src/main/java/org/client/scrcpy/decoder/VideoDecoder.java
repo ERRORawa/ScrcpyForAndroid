@@ -2,25 +2,47 @@ package org.client.scrcpy.decoder;
 
 import android.media.MediaCodec;
 import android.media.MediaFormat;
-import android.os.Build;
-import android.text.TextUtils;
-import android.util.Log;
 import android.view.Surface;
 
-
-import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 public class VideoDecoder {
-    private static final String TAG = "Scrcpy";
-    private MediaCodec mCodec;
-    private Worker mWorker;
-    private AtomicBoolean mIsConfigured = new AtomicBoolean(false);
+    private static final int MAX_REJECTED_KEY_FRAMES = 3;
+    private boolean started;
+    private boolean lowLatency;
+    private DirectVideoStats stats;
+    private DecoderSession session;
+    private int rejectedKeyFrames;
+    private int inputSizeHint;
+    private boolean hintUnsupported;
 
-    public void decodeSample(byte[] data, int offset, int size, long presentationTimeUs, int flags) {
-        if (mWorker != null) {
-            mWorker.decodeSample(data, offset, size, presentationTimeUs, flags);
+    public synchronized void setLowLatency(boolean enabled) {
+        lowLatency = enabled;
+        stats = enabled ? new DirectVideoStats() : null;
+    }
+
+    public synchronized DirectVideoStats getDirectStats() {
+        return stats;
+    }
+
+    public synchronized void start() {
+        started = true;
+    }
+
+    public synchronized void stop() {
+        started = false;
+        closeSession();
+    }
+
+    public synchronized boolean isConfigured() {
+        return session != null && session.isRunning();
+    }
+
+    private void closeSession() {
+        rejectedKeyFrames = 0;
+        if (session != null) {
+            session.close();
+            session = null;
         }
     }
 
@@ -28,136 +50,62 @@ public class VideoDecoder {
         configure(surface, width, height, csd0, csd1, "video/avc");
     }
 
-    public void configure(Surface surface, int width, int height, ByteBuffer csd0, ByteBuffer csd1, String mimeType) {
-        if (mWorker != null) {
-            mWorker.configure(surface, width, height, csd0, csd1, mimeType);
+    public synchronized void configure(Surface surface, int width, int height, ByteBuffer csd0, ByteBuffer csd1, String mimeType) {
+        if (!started || surface == null || !surface.isValid()) {
+            return;
         }
-    }
-
-
-    public void start() {
-        if (mWorker == null) {
-            mWorker = new Worker();
-            mWorker.setRunning(true);
-            mWorker.start();
+        closeSession();
+        String mime = mimeType == null || mimeType.isEmpty() ? "video/avc" : mimeType;
+        MediaFormat format = MediaFormat.createVideoFormat(mime, Math.max(width, 16), Math.max(height, 16));
+        if (csd0 != null) {
+            format.setByteBuffer("csd-0", csd0.duplicate());
         }
-    }
-
-    public void stop() {
-        if (mWorker != null) {
-            mWorker.setRunning(false);
-            mWorker = null;
-            mIsConfigured.set(false);
-            if (mCodec != null) {
-                mCodec.stop();
-            }
+        // HEVC packs VPS/SPS/PPS into csd-0. AVC has a separate PPS.
+        if (csd1 != null && "video/avc".equals(mime)) {
+            format.setByteBuffer("csd-1", csd1.duplicate());
         }
-    }
-
-    private class Worker extends Thread {
-
-        private AtomicBoolean mIsRunning = new AtomicBoolean(false);
-
-        Worker() {
-        }
-
-        private void setRunning(boolean isRunning) {
-            mIsRunning.set(isRunning);
-        }
-
-        private void configure(Surface surface, int width, int height, ByteBuffer csd0, ByteBuffer csd1, String mimeType) {
-            if (surface == null) {
-                Log.e(TAG, "VideoDecoder configure skipped: surface is null");
-                return;
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !surface.isValid()) {
-                Log.e(TAG, "VideoDecoder configure skipped: surface is invalid");
-                return;
-            }
-            if (mIsConfigured.get()) {
-                mIsConfigured.set(false);
-                if (mCodec != null) {
-                    try {
-                        mCodec.stop();
-                    } catch (IllegalStateException ignore) {
-                    }
-                    try {
-                        mCodec.release();
-                    } catch (IllegalStateException ignore) {
-                    }
-                    mCodec = null;
-                }
-
-            }
-            String mime = TextUtils.isEmpty(mimeType) ? "video/avc" : mimeType;
-            int safeW = Math.max(width, 16);
-            int safeH = Math.max(height, 16);
-            MediaFormat format = MediaFormat.createVideoFormat(mime, safeW, safeH);
-            if (csd0 != null) {
-                format.setByteBuffer("csd-0", csd0);
-            }
-            // H.264 uses SPS/PPS; HEVC prefers a single csd-0 with VPS/SPS/PPS
-            if (csd1 != null && "video/avc".equals(mime)) {
-                format.setByteBuffer("csd-1", csd1);
-            }
+        if (stats != null) stats.onConfigure();
+        if (lowLatency && inputSizeHint > 0 && !hintUnsupported) {
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, inputSizeHint);
             try {
-                mCodec = MediaCodec.createDecoderByType(mime);
-            } catch (IOException e) {
-                throw new RuntimeException("Failed to create codec for " + mime, e);
+                session = DecoderSession.start(format, surface, null, true, stats);
+            } catch (IllegalStateException rejectedHint) {
+                // Some vendor decoders reject this optional key. Rebuild the original format once.
+                hintUnsupported = true;
+                configure(surface, width, height, csd0, csd1, mimeType);
             }
-            mCodec.configure(format, surface, null, 0);
-            mCodec.start();
-            mIsConfigured.set(true);
+            return;
         }
+        session = DecoderSession.start(format, surface, null, lowLatency, stats);
+    }
 
+    public void decodeSample(byte[] data, int offset, int size, long presentationTimeUs, int flags) {
+        tryDecodeSample(data, offset, size, presentationTimeUs, flags);
+    }
 
-        @SuppressWarnings("deprecation")
-        public void decodeSample(byte[] data, int offset, int size, long presentationTimeUs, int flags) {
-            if (mIsConfigured.get() && mIsRunning.get()) {
-                int index = mCodec.dequeueInputBuffer(-1);
-                if (index >= 0) {
-                    ByteBuffer buffer;
-
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
-                        buffer = mCodec.getInputBuffers()[index];
-                        buffer.clear();
-                    } else {
-                        buffer = mCodec.getInputBuffer(index);
-                    }
-                    if (buffer != null) {
-                        buffer.put(data, offset, size);
-                        mCodec.queueInputBuffer(index, 0, size, presentationTimeUs, flags);
-                    }
-                }
+    public synchronized boolean tryDecodeSample(byte[] data, int offset, int size, long presentationTimeUs, int flags) {
+        if (session == null) {
+            return false;
+        }
+        boolean accepted = session.submit(data, offset, size, presentationTimeUs, flags);
+        if (!accepted && stats != null && session.inputTooSmall()) {
+            stats.onOversize(size);
+            if (!hintUnsupported && size > inputSizeHint && size <= 4 * 1024 * 1024) {
+                // Round up only after observing a short input buffer. Preserve this
+                // high-water mark across codec restarts, bounded by the packet limit.
+                inputSizeHint = Math.max(256 * 1024, Integer.highestOneBit(size - 1) << 1);
+                closeSession();
             }
+            // Recreating the same codec repeatedly cannot fix an ignored size hint.
+            return false;
         }
-
-        @Override
-        public void run() {
-            try {
-                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-                while (mIsRunning.get()) {
-                    if (mIsConfigured.get()) {
-                        int index = mCodec.dequeueOutputBuffer(info, 0);
-                        if (index >= 0) {
-                            // setting true is telling system to render frame onto Surface
-                            mCodec.releaseOutputBuffer(index, true);
-                            if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == MediaCodec.BUFFER_FLAG_END_OF_STREAM) {
-                                break;
-                            }
-                        }
-                    } else {
-                        // just waiting to be configured, then decode and render
-                        try {
-                            Thread.sleep(5);
-                        } catch (InterruptedException ignore) {
-                        }
-                    }
-                }
-            } catch (IllegalStateException e) {
-                Log.e(TAG, "VideoDecoder output loop failed: " + e.getMessage());
-            }
-
+        if (accepted) {
+            rejectedKeyFrames = 0;
+        } else if ((flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0 && ++rejectedKeyFrames >= MAX_REJECTED_KEY_FRAMES) {
+            // A codec may keep timing out without throwing. Let the media reader
+            // recreate it from the stored config before the next recovery frame.
+            closeSession();
         }
+        return accepted;
     }
 }

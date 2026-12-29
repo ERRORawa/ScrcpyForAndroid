@@ -2,6 +2,7 @@ package org.client.scrcpy.utils;
 
 import android.util.Log;
 
+import org.client.scrcpy.decoder.DirectVideoStats;
 
 import java.io.BufferedReader;
 import java.io.DataOutputStream;
@@ -9,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.util.Arrays;
 import java.util.Map;
 
 
@@ -140,8 +142,9 @@ public class ExecUtil {
             StringBuilder errorMsg = new StringBuilder();
             boolean quiet = inputLine != null || (cmd.length > 1 && ("mdns".equals(cmd[1])
                     || "devices".equals(cmd[1]) || "connect".equals(cmd[1])));
-            Thread outThread = drainAsync(process.getInputStream(), successMsg, false, quiet);
-            Thread errThread = drainAsync(process.getErrorStream(), errorMsg, true, quiet);
+            boolean server = !quiet && Arrays.asList(cmd).contains("org.server.scrcpy.Server");
+            Thread outThread = drainAsync(process.getInputStream(), successMsg, false, quiet, server);
+            Thread errThread = drainAsync(process.getErrorStream(), errorMsg, true, quiet, false);
             process.waitFor();
             outThread.join(2000);
             errThread.join(2000);
@@ -165,12 +168,14 @@ public class ExecUtil {
         return "";
     }
 
-    private static Thread drainAsync(InputStream stream, StringBuilder sink, boolean logAll, boolean quiet) {
+    private static Thread drainAsync(InputStream stream, StringBuilder sink, boolean logAll, boolean quiet, boolean server) {
         Thread thread = new Thread(() -> {
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream))) {
                 String line;
                 boolean first = true;
                 while ((line = reader.readLine()) != null) {
+                    // Join LAN metrics with the receiver log, without accumulating one line per second in the command result.
+                    if (server && DirectVideoStats.consumeSenderLog(line)) continue;
                     synchronized (sink) {
                         if (!first) {
                             sink.append('\n');

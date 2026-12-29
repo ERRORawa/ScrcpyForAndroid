@@ -9,12 +9,9 @@ import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
-import android.util.Log;
 import android.view.Surface;
 
-import org.server.scrcpy.audio.AudioCaptureException;
 import org.server.scrcpy.model.MediaPacket;
-import org.server.scrcpy.model.VideoPacket;
 import org.server.scrcpy.wrappers.DisplayManager;
 import org.server.scrcpy.wrappers.ServiceManager;
 import org.server.scrcpy.wrappers.SurfaceControl;
@@ -26,12 +23,16 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ScreenEncoder implements Device.RotationListener {
 
     private static final int DEFAULT_FRAME_RATE = 60; // fps
     private static final int DEFAULT_I_FRAME_INTERVAL = 1; // seconds, lower = faster recovery
+    private static final int OUTPUT_POLL_US = 100_000;
+    private static final long FIRST_FRAME_TIMEOUT_NS = 7_000_000_000L;
 
     private static final int REPEAT_FRAME_DELAY = 6; // repeat after 6 frames
 
@@ -40,6 +41,7 @@ public class ScreenEncoder implements Device.RotationListener {
     private final AtomicBoolean rotationChanged = new AtomicBoolean();
 
     private final AtomicBoolean requestKeyFrame = new AtomicBoolean(false);
+    private volatile boolean stopped;
 
     private int bitRate;
     private int frameRate;
@@ -210,30 +212,34 @@ public class ScreenEncoder implements Device.RotationListener {
         requestKeyFrame.set(true);
     }
 
-    /**
-     * 开启音频流转发
-     *
-     * @param outputStream
-     */
-    private void startAudioCapture(OutputStream outputStream) {
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                AudioEncoder audioEncoder = new AudioEncoder(128000);
-                try {
-                    audioEncoder.streamScreen(outputStream);
-                } catch (IOException e) {
-                    Ln.e("audio capture IOException", e);
-                } catch (AudioCaptureException e) {
-                    Ln.e("audio capture AudioCaptureException", e);
-                } catch (Exception e) {
-                    Ln.e("audio capture Exception", e);
-                }
+    /** The controller closes the socket; only the encoding thread touches the codec. */
+    public void stop() {
+        stopped = true;
+    }
+
+    private Thread startAudioCapture(OutputStream outputStream) {
+        Thread audio = new Thread(() -> {
+            try {
+                new AudioEncoder(128000).streamScreen(outputStream);
+            } catch (Exception e) {
+                Ln.d("Audio capture stopped");
             }
-        }).start();
+        }, "scrcpy-audio-encoder");
+        audio.setDaemon(true);
+        audio.start();
+        return audio;
     }
 
     public void streamScreen(Options options, Device device, OutputStream outputStream) throws IOException {
+        streamScreen(options, device, outputStream, outputStream);
+    }
+
+    public void streamScreen(Options options, Device device, OutputStream videoOutput, OutputStream audioOutput) throws IOException {
+        streamScreen(options, device, videoOutput, audioOutput, false, -1);
+    }
+
+    void streamScreen(Options options, Device device, OutputStream videoOutput, OutputStream audioOutput,
+                      boolean direct, int sndBufBytes) throws IOException {
         // Log.d("ScreenCapture", buildDisplayListMessage());
         Size deviceSize = device.getScreenInfo().getDeviceSize();
         Size videoSize = device.getScreenInfo().getVideoSize();
@@ -249,34 +255,50 @@ public class ScreenEncoder implements Device.RotationListener {
             array[j * 4 + 2] = (byte) ((c & 0xFF00) >> 8);
             array[j * 4 + 3] = (byte) (c & 0xFF);
         }
-        outputStream.write(array, 0, array.length);
-        outputStream.flush();
+        videoOutput.write(array, 0, array.length);
+        videoOutput.flush();
         Ln.i("Sent device resolution " + buf[0] + "x" + buf[1]
                 + " video=" + buf[2] + "x" + buf[3]
                 + " mime=" + mimeType + " encoder=" + (encoderName.isEmpty() ? "default" : encoderName));
 
-        if(options.isEnableAudioForward()){
-            startAudioCapture(outputStream);  // start audio capture
-        }
-
+        MediaPacketWriter video = new MediaPacketWriter(videoOutput, MediaPacket.Type.VIDEO);
         device.setRotationListener(this);
         ScreenCapture capture = new ScreenCapture(device);
-        try {
-            while (streamOrientation(device, capture, outputStream)) {
+        Thread audio = options.isEnableAudioForward() ? startAudioCapture(audioOutput) : null;
+        Timer stats = direct ? new Timer("scrcpy-video-stats", true) : null;
+        try (DirectVideoWriter outgoing = direct ? new DirectVideoWriter(video) : null) {
+            if (stats != null) {
+                // Keep reporting during a blocked codec or video write. Never wait for ADB stdout on the codec thread.
+                stats.schedule(new TimerTask() {
+                    @Override public void run() {
+                        Ln.i(outgoing.stats(System.nanoTime()) + " sndBufBytes=" + sndBufBytes);
+                    }
+                }, 750, 1000);
+            }
+            while (!stopped && streamOrientation(device, capture, video, outgoing)) {
                 // A rotation requires a fresh input surface and updated dimensions.
             }
         } finally {
+            if (stats != null) stats.cancel();
+            // Closing the connection after this method returns also unblocks a pending audio write.
+            if (audio != null) {
+                audio.interrupt();
+            }
             capture.release();
         }
     }
 
-    private boolean streamOrientation(Device device, ScreenCapture capture, OutputStream outputStream) throws IOException {
+    private boolean streamOrientation(Device device, ScreenCapture capture, MediaPacketWriter video,
+                                      DirectVideoWriter outgoing) throws IOException {
         Rect size = device.getScreenInfo().getVideoSize().toRect();
         Exception last = null;
         for (String name : encoderCandidates()) {
             // A codec may be creatable but reject optional parameters in configure().
             // Retry on a new codec with only the basic format before changing encoders.
             for (int attempt = 0; attempt < 2; attempt++) {
+                if (stopped) {
+                    return false;
+                }
                 MediaCodec codec;
                 try {
                     codec = MediaCodec.createByCodecName(name);
@@ -295,7 +317,7 @@ public class ScreenEncoder implements Device.RotationListener {
                     codec.start();
                     started = true;
                     Ln.i("Video encoder started: " + name + (attempt == 0 ? "" : " (basic format)"));
-                    return encode(codec, outputStream);
+                    return outgoing == null ? encode(codec, video) : encode(codec, video, outgoing);
                 } catch (IllegalStateException | IllegalArgumentException e) {
                     Ln.w("Video encoder failed: " + name + " (attempt " + (attempt + 1) + "): " + e);
                     last = e;
@@ -341,75 +363,86 @@ public class ScreenEncoder implements Device.RotationListener {
         return builder.toString();
     }
 
+    private boolean encode(MediaCodec codec, MediaPacketWriter video) throws IOException {
+        return encode(codec, video, null);
+    }
+
     @SuppressLint("NewApi")
-    private boolean encode(MediaCodec codec, OutputStream outputStream) throws IOException {
+    private boolean encode(MediaCodec codec, MediaPacketWriter video, DirectVideoWriter outgoing) throws IOException {
+        if (outgoing != null) outgoing.beginCodec();
         @SuppressWarnings("checkstyle:MagicNumber")
         boolean eof = false;
         boolean gotFrame = false;
-        int noFrameCount = 0;
+        long lastOutputNs = System.nanoTime();
         MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
-        while (!consumeRotationChange() && !eof) {
-            // Dopo il primo frame non uccidere l'encoder se lo schermo è fermo:
-            // REPEAT_FRAME può non arrivare e un timeout corto causa restart + lag.
-            int timeoutUs = gotFrame ? 100_000 : 1_000_000;
-            int outputBufferId = codec.dequeueOutputBuffer(bufferInfo, timeoutUs);
+        while (!stopped && !consumeRotationChange() && !eof) {
+            // Deltas alone cannot start a direct session, even if the codec
+            // keeps producing them and never reports INFO_TRY_AGAIN_LATER.
+            if (outgoing != null && !gotFrame && System.nanoTime() - lastOutputNs >= FIRST_FRAME_TIMEOUT_NS) {
+                throw new IllegalStateException("Encoder produced no key frame");
+            }
+            boolean requested = requestKeyFrame.getAndSet(false);
+            if (outgoing != null ? outgoing.requestSync(requested, System.nanoTime()) : requested) {
+                Bundle b = new Bundle();
+                b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+                try {
+                    codec.setParameters(b);
+                } catch (IllegalArgumentException | IllegalStateException ignored) {
+                    // Some encoders only support periodic keyframes. Keep the current stream.
+                } catch (UnsupportedOperationException unsupported) {
+                    if (outgoing == null) throw unsupported;
+                }
+            }
+            // Check stop and rotation promptly even before the first frame.
+            // After startup a static screen may stay idle indefinitely.
+            int outputBufferId = codec.dequeueOutputBuffer(bufferInfo, OUTPUT_POLL_US);
             if (outputBufferId == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                if (!gotFrame) {
-                    noFrameCount++;
-                    if (noFrameCount > 6) {
-                        throw new IllegalStateException("Encoder produced no frames");
-                    }
+                if (!gotFrame && System.nanoTime() - lastOutputNs >= FIRST_FRAME_TIMEOUT_NS
+                        && !stopped && !rotationChanged.get()) {
+                    throw new IllegalStateException("Encoder produced no frames");
                 }
                 continue;
             }
-            noFrameCount = 0;
+            if (outputBufferId < 0) {
+                continue;
+            }
+            if (!gotFrame && outgoing == null) {
+                lastOutputNs = System.nanoTime();
+            }
             eof = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+            DirectVideoWriter.Frame frame = null;
             try {
-                if (consumeRotationChange()) {
+                if (stopped || consumeRotationChange()) {
                     // must restart encoding with new size
                     break;
                 }
-                if (requestKeyFrame.getAndSet(false)) {
-                    Bundle b = new Bundle();
-                    b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
-                    codec.setParameters(b);
-                    Log.i("Scrcpy", "request new key frame");
+                ByteBuffer outputBuffer = codec.getOutputBuffer(outputBufferId);
+                if (outgoing != null && bufferInfo.size > 0 && outputBuffer == null) {
+                    // A missing packet also invalidates any later reference frames.
+                    throw new IllegalStateException("Encoder returned no video buffer");
                 }
-                if (outputBufferId >= 0) {
-                    ByteBuffer outputBuffer;
-
-                    outputBuffer = codec.getOutputBuffer(outputBufferId);
-
-                    if (bufferInfo.size > 0 && outputBuffer != null) {
+                if (bufferInfo.size > 0 && outputBuffer != null) {
+                    if (!gotFrame && (outgoing != null ? (bufferInfo.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                            : (bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0)) {
                         gotFrame = true;
                         lastGoodEncoder = codec.getName();
-                        outputBuffer.position(bufferInfo.offset);
-                        outputBuffer.limit(bufferInfo.offset + bufferInfo.size);
-                        byte[] b = new byte[outputBuffer.remaining()];
-                        outputBuffer.get(b);
-
-                        MediaPacket.Type type = MediaPacket.Type.VIDEO;
-                        VideoPacket.Flag flag = VideoPacket.Flag.CONFIG;
-
-                        if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == MediaCodec.BUFFER_FLAG_END_OF_STREAM) {
-                            flag = VideoPacket.Flag.END;
-                        } else if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) == MediaCodec.BUFFER_FLAG_KEY_FRAME) {
-                            flag = VideoPacket.Flag.KEY_FRAME;
-                        } else if (bufferInfo.flags == 0) {
-                            flag = VideoPacket.Flag.FRAME;
-                        }
-                        VideoPacket packet = new VideoPacket(type, flag, bufferInfo.presentationTimeUs, b);
-                        outputStream.write(packet.toByteArray());
                     }
-
+                    if (outgoing != null) {
+                        frame = outgoing.copy(outputBuffer, bufferInfo.offset, bufferInfo.size,
+                                bufferInfo.presentationTimeUs, bufferInfo.flags);
+                    } else {
+                        video.write(outputBuffer, bufferInfo.offset, bufferInfo.size, bufferInfo.presentationTimeUs, bufferInfo.flags);
+                    }
+                } else if (outgoing != null && eof) {
+                    frame = outgoing.copy(null, 0, 0, bufferInfo.presentationTimeUs, bufferInfo.flags);
                 }
             } finally {
-                if (outputBufferId >= 0) {
-                    codec.releaseOutputBuffer(outputBufferId, false);
-                }
+                codec.releaseOutputBuffer(outputBufferId, false);
             }
+            if (frame != null && !stopped) outgoing.submit(frame);
         }
 
-        return !eof;
+        if (outgoing != null && eof && !stopped) outgoing.drain();
+        return !stopped && !eof;
     }
 }

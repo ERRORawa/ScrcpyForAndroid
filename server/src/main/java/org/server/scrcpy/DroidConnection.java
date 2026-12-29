@@ -1,121 +1,145 @@
 package org.server.scrcpy;
 
-
-import android.util.Log;
-
-import org.server.scrcpy.model.ByteUtils;
 import org.server.scrcpy.model.CommandPacket;
 import org.server.scrcpy.model.ControlPacket;
 import org.server.scrcpy.model.MediaPacket;
 
 import java.io.Closeable;
 import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 
+/** Owns the ADB bootstrap socket and the optional split LAN channels. */
 public final class DroidConnection implements Closeable {
 
+    private static final int FORWARD_PORT = 7007;
+    private static final int FORWARD_TIMEOUT_MS = 30_000;
+    private final DataInputStream inputStream;
+    private final OutputStream controlOutputStream;
+    private final OutputStream videoOutputStream;
+    private final OutputStream audioOutputStream;
+    private final LanServerTransport.Result transport;
 
-    private static Socket socket = null;
-    private OutputStream outputStream;
-    private DataInputStream inputStream;
-
-    private DroidConnection(Socket socket) throws IOException {
-        this.socket = socket;
-
-        inputStream = new DataInputStream(socket.getInputStream());
-        outputStream = socket.getOutputStream();
+    private DroidConnection(LanServerTransport.Result transport) {
+        this.transport = transport;
+        if (transport.direct) {
+            inputStream = new DataInputStream(transport.control.input());
+            controlOutputStream = transport.control.output();
+            videoOutputStream = transport.video.output();
+            // The encoder may safely receive the video stream when audio is
+            // disabled.  With audio enabled this is a separate channel.
+            audioOutputStream = transport.audio == null
+                    ? videoOutputStream : transport.audio.output();
+        } else {
+            inputStream = transport.fallbackInput;
+            controlOutputStream = transport.fallbackOutput;
+            videoOutputStream = transport.fallbackOutput;
+            audioOutputStream = transport.fallbackOutput;
+        }
     }
-
 
     private static Socket listenAndAccept() throws IOException {
-        ServerSocket serverSocket = new ServerSocket(7007);
-        Socket sock = null;
-        try {
-            sock = serverSocket.accept();
-        } finally {
-            serverSocket.close();
+        try (ServerSocket serverSocket = new ServerSocket()) {
+            serverSocket.setReuseAddress(true);
+            // Only ADB may bootstrap a session. Do not leave an orphaned server
+            // occupying this port if the app exits before opening its forward.
+            serverSocket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), FORWARD_PORT));
+            serverSocket.setSoTimeout(FORWARD_TIMEOUT_MS);
+            return serverSocket.accept();
         }
-        return sock;
     }
 
+    /** Backward-compatible plain ADB/USB connection. */
     public static DroidConnection open(String ip) throws IOException {
-
-        socket = listenAndAccept();
-        DroidConnection connection = null;
-//        if (socket.getInetAddress().toString().equals(ip)) {
-//            connection = new DroidConnection(socket);
-//        }
-        if (!socket.getInetAddress().toString().equals(ip)) {
-            Ln.w("socket connect address != " + ip);
-        }
-        // 判断 socket 有一个正确的地址
-        if (!socket.getInetAddress().toString().isEmpty()) {
-            connection = new DroidConnection(socket);
-        }
-        return connection;
+        return open(ip, false, true);
     }
 
-    public void close() throws IOException {
-        socket.shutdownInput();
-        socket.shutdownOutput();
-        socket.close();
+    /** Open the forwarded connection and optionally negotiate split LAN media. */
+    public static DroidConnection open(String ip, boolean lanMode,
+                                       boolean enableAudio) throws IOException {
+        Socket socket = listenAndAccept();
+        if (ip != null && !ip.isEmpty()
+                && !socket.getInetAddress().getHostAddress().equals(ip)
+                && !"127.0.0.1".equals(ip)) {
+            Ln.w("ADB forward peer did not match the requested address");
+        }
+        return fromSocket(socket, lanMode, enableAudio, null);
     }
 
+    static DroidConnection fromSocket(Socket socket, boolean lanMode, boolean enableAudio,
+                                      ServerSocket listener) throws IOException {
+        try {
+            socket.setTcpNoDelay(true);
+            LanServerTransport.Result transport = lanMode
+                    ? LanServerTransport.open(socket, enableAudio, listener)
+                    : LanServerTransport.Result.fallback(socket,
+                            new DataInputStream(socket.getInputStream()),
+                            new DataOutputStream(socket.getOutputStream()));
+            return new DroidConnection(transport);
+        } catch (IOException | RuntimeException e) {
+            socket.close();
+            throw e;
+        }
+    }
+
+    @Override
+    public void close() {
+        transport.close();
+    }
+
+    /** The server-to-client control stream, retained for compatibility. */
     public OutputStream getOutputStream() {
-        return outputStream;
+        return controlOutputStream;
     }
 
+    public OutputStream getControlOutputStream() {
+        return controlOutputStream;
+    }
 
-    /**
-     *
-     * @return
-     * @throws IOException
-     */
+    public OutputStream getVideoOutputStream() {
+        return videoOutputStream;
+    }
+
+    public OutputStream getAudioOutputStream() {
+        return audioOutputStream;
+    }
+
+    public boolean isDirect() {
+        return transport.direct;
+    }
+
+    int videoSendBufferBytes() {
+        try {
+            return isDirect() ? transport.video.socket().getSendBufferSize() : -1;
+        } catch (IOException | SecurityException ignored) {
+            return -1;
+        }
+    }
+
+    /** Read one original control packet from either direct control or ADB. */
     public MediaPacket NewReceiveEvent() throws IOException {
-
-        byte[] packetSize = new byte[4];
-        inputStream.readFully(packetSize, 0, packetSize.length);
-
-        int size = ByteUtils.bytesToInt(packetSize);
-
-        if (size > 4 * 1024 * 1024) {  // 如果单个数据包大于 4m ，直接断开连接
+        int size = inputStream.readInt();
+        if (size < 2 || size > 4 * 1024 * 1024) {
             throw new EOFException("Event controller socket closed");
         }
         byte[] packet = new byte[size];
         inputStream.readFully(packet, 0, size);
 
         MediaPacket.Type type = MediaPacket.Type.getType(packet[0]);
+        if (type == null) throw new IOException("Invalid event type");
         switch (type) {
             case CONTROL:
                 return new ControlPacket().fromArray(packet);
             case COMMAND:
                 return new CommandPacket().fromArray(packet);
+            default:
+                return null;
         }
-
-
-//        byte[] buf = new byte[20];
-//        int n = inputStream.read(buf, 0, 20);
-//        if (n == -1) {
-//            throw new EOFException("Event controller socket closed");
-//        }
-//
-//        final int[] array = new int[buf.length / 4];
-//        for (int i = 0; i < array.length; i++)
-//            array[i] = (((int) (buf[i * 4]) << 24) & 0xFF000000) |
-//                    (((int) (buf[i * 4 + 1]) << 16) & 0xFF0000) |
-//                    (((int) (buf[i * 4 + 2]) << 8) & 0xFF00) |
-//                    ((int) (buf[i * 4 + 3]) & 0xFF);
-//        return array;
-
-
-        return null;
-
     }
-
 }
-

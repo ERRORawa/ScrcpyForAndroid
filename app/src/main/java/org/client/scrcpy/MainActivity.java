@@ -100,6 +100,8 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
     private int videoFrameRate = 60;
     private Context context;
     private String serverAdr = null;
+    private volatile LanRouting.Selection connectionRoute = LanRouting.none();
+    private int connectionGeneration;
     private SurfaceView surfaceView;
     private Surface surface;
     private SurfaceHolder.Callback surfaceCallback;
@@ -151,10 +153,11 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 if (!Progress.isShowing()) {
                     Progress.showDialog(MainActivity.this, getString(R.string.please_wait));
                 }
+                LanRouting.Selection route = connectionRoute;
                 scrcpy.start(surface, Scrcpy.LOCAL_IP + ":" + Scrcpy.LOCAL_FORWART_PORT,
                         screenHeight, screenWidth, delayControl,
                         PreUtils.get(MainActivity.this, Constant.AUDIO_FORWARD, true),
-                        videoCodec);
+                        videoCodec, route.getLanHost());
                 ThreadUtils.workPost(() -> {
                     boolean success = AdbHelper.executeWithTimeout(() -> {
                         while (!scrcpy.check_socket_connection()) {
@@ -200,6 +203,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
 
     // userDisconnect ：是否为用户手动断开连接
     private void showMainView(boolean userDisconnect) {
+        invalidateConnectionSelection();
         // 先停止 Scrcpy 服务（停止视频流），再关闭 usbAdb。
         // 若先关 USB 连接，readerThread 可能正阻塞在 bulkTransfer 上，
         // 强制中断传输会导致设备被重新枚举（deviceId 变化），授权丢失，
@@ -1066,6 +1070,12 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
 
     @SuppressLint("ClickableViewAccessibility")
     private void start_screen_copy_magic() {
+        start_screen_copy_magic(LanRouting.none());
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private void start_screen_copy_magic(LanRouting.Selection route) {
+        connectionRoute = route == null ? LanRouting.none() : route;
         stopStatusMonitor();
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
         setupMirrorContentView();
@@ -1182,7 +1192,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         if (first_time) {
             startStatusMonitor();
         }
-        if (!first_time && !result_of_Rotation) {
+        if (!first_time && serviceBound) {
             final View decorView = getWindow().getDecorView();
             decorView.setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -1191,18 +1201,13 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                             | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                             | View.SYSTEM_UI_FLAG_FULLSCREEN
                             | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-            if (serviceBound) {
-                if (surfaceView != null) {
-                    Surface currentSurface = surfaceView.getHolder().getSurface();
-                    if (isSurfaceReady(currentSurface)) {
-                        surface = currentSurface;
-                        scrcpy.setParms(surface, screenWidth, screenHeight);
-                    }
+            if (surfaceView != null) {
+                Surface currentSurface = surfaceView.getHolder().getSurface();
+                if (isSurfaceReady(currentSurface)) {
+                    surface = currentSurface;
+                    scrcpy.setParms(surface, screenWidth, screenHeight);
                 }
-                scrcpy.resume();
             }
-        }
-        if (resumeScrcpy && !result_of_Rotation && scrcpy != null) {
             scrcpy.resume();
         }
         resumeScrcpy = false;  // 两处都要resumeScrcpy设置为false
@@ -1329,8 +1334,11 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
 
     private void connectScrcpyServer(String serverAdr) {
         if (!TextUtils.isEmpty(serverAdr)) {
-            saveHistory(serverAdr);  // 保存到历史记录
-            String[] serverInfo = Util.getServerHostAndPort(serverAdr);
+            final int requestGeneration = ++connectionGeneration;
+            connectionRoute = LanRouting.none();
+            final String requestedAddress = serverAdr.trim();
+            saveHistory(requestedAddress);  // 保存到历史记录
+            String[] serverInfo = Util.getServerHostAndPort(requestedAddress);
             String serverHost = serverInfo[0];
             int serverPort = Integer.parseInt(serverInfo[1]);
             int localForwardPort = Scrcpy.LOCAL_FORWART_PORT;
@@ -1338,9 +1346,10 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
             Progress.showDialog(MainActivity.this, getString(R.string.please_wait));
             ThreadUtils.workPost(() -> {
                 AdbHelper.writeAssetsJarServer(App.mContext);
+                LanRouting.Selection route = LanRouting.select(context, requestedAddress);
                 if (autoResolutionEnabled) {
                     ResolutionHelper.AutoResolution autoResolution =
-                            ResolutionHelper.computeAuto(context, serverAdr);
+                            ResolutionHelper.computeAuto(context, requestedAddress);
                     screenWidth = autoResolution.displayWidth;
                     screenHeight = autoResolution.displayHeight;
                     resolutionLimitSource = autoResolution.limitSource;
@@ -1356,16 +1365,18 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 options.setVideoCodec(videoCodec);
                 options.setVideoEncoder(videoEncoder);
                 options.setFrameRate(videoFrameRate);
+                options.setLanMode(route.isDirect());
                 SendCommands.CmdStatus sendStatus = sendCommands.SendAdbCommands(context, serverHost,
                         serverPort,
                         localForwardPort,
                         options);
                 if (sendStatus == SendCommands.CmdStatus.SUCCESS) {
                     ThreadUtils.post(() -> {
-                        if (!MainActivity.this.isFinishing()) {
+                        if (!MainActivity.this.isFinishing()
+                                && requestGeneration == connectionGeneration) {
                             // 进入主线程
                             Log.e("Scrcpy: ", "from startButton");
-                            start_screen_copy_magic();
+                            start_screen_copy_magic(route);
                         }
                     });
                 } else {
@@ -1378,6 +1389,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 }
             });
         } else {
+            invalidateConnectionSelection();
             Toast.makeText(context, "Server Address Empty", Toast.LENGTH_SHORT).show();
             startStatusMonitor();
             connectExitExt();
@@ -1461,6 +1473,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
      *    onResume/onStart 自动恢复远程画面。
      */
     private void cleanupUsbSessionForShell() {
+        invalidateConnectionSelection();
         if (scrcpy != null) {
             try {
                 scrcpy.StopService();
@@ -1540,6 +1553,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
     }
 
     private void connectViaUsb() {
+        invalidateConnectionSelection();
         if (usbManager == null) {
             usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
         }
@@ -1639,6 +1653,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
      * 连接失败的额外处理
      */
     protected void connectExitExt(boolean userDisconnect) {
+        invalidateConnectionSelection();
         if (!userDisconnect) {  // userDisconnect : 用户主动断开连接
             // 如果自动断开了端口连接，在系统恢复时，重启adb，避免
             // 警告！！！ 重启将会导致 adb 配对过程失效，从而无法连接新设备，需要更智能的重启机制
@@ -1667,6 +1682,11 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         }
 //        Log.i("Scrcpy", "headlessMode： " + headlessMode +
 //                " ,resumeScrcpy: " + resumeScrcpy + " ,result_of_Rotation: " + result_of_Rotation);
+    }
+
+    private void invalidateConnectionSelection() {
+        connectionGeneration++;
+        connectionRoute = LanRouting.none();
     }
 
 }

@@ -11,6 +11,7 @@ public class Options {
     private int bitRate;
     private boolean tunnelForward;
     private boolean enableAudioForward = true;
+    private boolean lanMode;
     private String videoCodec = CODEC_H264;
     private String videoEncoder = DEFAULT_ENCODER;
     private int frameRate = 60;
@@ -53,6 +54,14 @@ public class Options {
 
     public void setTunnelForward(boolean tunnelForward) {
         this.tunnelForward = tunnelForward;
+    }
+
+    public boolean isLanMode() {
+        return lanMode;
+    }
+
+    public void setLanMode(boolean lanMode) {
+        this.lanMode = lanMode;
     }
 
     public String getVideoCodec() {
@@ -125,6 +134,9 @@ public class Options {
         if (args.length > 7) {
             options.setFrameRate(Integer.parseInt(args[7]));
         }
+        if (args.length > 8) {
+            options.setLanMode(Boolean.parseBoolean(args[8]));
+        }
         return options;
     }
 
@@ -137,7 +149,8 @@ public class Options {
                 String.valueOf(enableAudioForward),
                 videoCodec,
                 hasCustomEncoder() ? videoEncoder : DEFAULT_ENCODER,
-                Integer.toString(frameRate)
+                Integer.toString(frameRate),
+                String.valueOf(lanMode)
         };
     }
 }
